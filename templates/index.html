@@ -1,3 +1,4 @@
+
 <!doctype html>
 <html lang="en">
   <head>
@@ -25,7 +26,7 @@
 
       <section>
         <h2>1. Search students</h2>
-        <p>Enter 1+ local student ID(s), or use filters to search all students.</p>
+        <p>Enter 1 or more local student ID, or use filters to search all students.</p>
         <form method="get" action="{{ url_for('index') }}">
           <input type="hidden" name="mode" value="students" />
           <label for="search-ids">Student IDs(separated by commas/spaces)</label>
@@ -33,7 +34,7 @@
             id="search-ids"
             name="student_ids"
             rows="2"
-            placeholder="12345, 67890"
+            placeholder="1234, 6789"
           >{{ ids_text if mode == 'students' else '' }}</textarea>
           <div class="filters">
             <label>
@@ -81,9 +82,11 @@
           </div>
           <button type="submit">Search students</button>
         </form>
+
         {% if mode == 'students' and not error %}
         <h3>Assessment results</h3>
         <p>Showing up to 500 records. Use more filters to narrow the list.</p>
+
         <div class="tablewrap">
           <table>
             <thead>
@@ -115,10 +118,14 @@
               {% endfor %}
             </tbody>
           </table>
+          
         </div>
+        <button class="secondary">
+        <a href="{{ url_for('index', **dict(request.args, export='csv')) }}">
+          Export CSV
+        </a></button>
         {% endif %}
       </section>
-
       <section>
         <h2>2. Find students struggling with a skill</h2>
         <p>
@@ -171,18 +178,21 @@
               </select>
             </label>
           </div>
-          <label for="rank-ids"
-            >Only these student IDs (leave blank for everyone)</label
-          >
+
+          <label for="rank-ids">
+            Only these student IDs (leave blank for everyone)
+          </label>
           <textarea
             id="rank-ids"
             name="student_ids"
             rows="2"
             placeholder="Leave blank for all students"
           >{{ ids_text if mode in ('skills', 'rank') else '' }}</textarea>
+
           <button type="submit" name="mode" value="skills" class="secondary">
             Load skills
           </button>
+
           {% if mode in ('skills', 'rank') and anchors %}
           <label for="anchor">Skill / anchor</label>
           <select id="anchor" name="anchor" required>
@@ -192,7 +202,7 @@
               value="{{ a.anchor_code }}"
               {% if anchor == a.anchor_code|string %}selected{% endif %}
             >
-              {{ a.anchor_code }} — {{ a.description or 'No description available' }}
+              {{ a.anchor_code }}: {{ a.description or 'No description available' }}
             </option>
             {% endfor %}
           </select>
@@ -203,32 +213,40 @@
           <p>No anchors found for that year, grade, and subject.</p>
           {% endif %}
         </form>
+
         {% if mode == 'rank' and not error %}
         <h3>Lowest scores for anchor {{ anchor }}</h3>
+
         <div class="tablewrap">
           <table>
             <thead>
               <tr>
                 <th>Student ID</th>
-                <th>Raw anchor score</th>
+                <th>Raw anchor score/Max anchor score</th>
               </tr>
             </thead>
             <tbody>
               {% for row in students %}
               <tr>
                 <td>{{ row.student_id }}</td>
-                <td>{{ row.score }}</td>
+                <td>
+                  {{ row.score }}/{{ row.max_score if row.max_score is not none else '?' }}
+                </td>
               </tr>
               {% else %}
               <tr>
-                <td colspan="3">No scored students found for this anchor.</td>
+                <td colspan="2">No scored students found for this anchor.</td>
               </tr>
               {% endfor %}
             </tbody>
           </table>
         </div>
+        <button class="secondary"><a href="{{ url_for('index', **dict(request.args, export='csv')) }}">
+          Export CSV
+        </a></button>
         {% endif %}
       </section>
+
       <footer>
         Email juliasorgen@gmail.com with any issues/feedback.
       </footer>
