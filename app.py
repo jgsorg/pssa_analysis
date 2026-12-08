@@ -1,9 +1,11 @@
 import os
 import re
 import hmac
+import csv
+import io
 from functools import wraps
 from datetime import timedelta
-from flask import Flask, render_template, request, session, redirect, url_for, abort
+from flask import Flask, render_template, request, session, redirect, url_for, abort, Response
 from dotenv import load_dotenv
 from werkzeug.security import check_password_hash
 import pymysql
@@ -29,7 +31,7 @@ def query(sql, values=()):
         user=os.getenv("DB_USER"),
         password=os.getenv("DB_PASSWORD"),
         database=os.getenv("DB_NAME"),
-        cursorclass=DictCursor, # makes dictionary
+        cursorclass=DictCursor,  # makes dictionary
         charset="utf8mb4",
         connect_timeout=8,
     )
@@ -41,7 +43,7 @@ def query(sql, values=()):
         connection.close()
 
 
-def login_required(function): # security measure to make logins required
+def login_required(function):  # security measure to make logins required
     @wraps(function)
     def wrapper(*args, **kwargs):
         if not session.get("authenticated"):
@@ -49,9 +51,10 @@ def login_required(function): # security measure to make logins required
         return function(*args, **kwargs)
     return wrapper
 
-#https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html
+
+# https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html
 # docs on secrets + hmac
-def csrf_token(): # more security, cross site request forgery protection.
+def csrf_token():  # more security, cross site request forgery protection
     import secrets
     if "csrf" not in session:
         session["csrf"] = secrets.token_urlsafe(32)
@@ -66,8 +69,8 @@ def login():
     error = None
     if request.method == "POST":
         token = request.form.get("csrf", "")
-        if not token or not hmac.compare_digest(token, session.get("csrf", "")): # csrf talked abt earlier, retrieves the token through login form
-            abort(400) # if token bad/missing
+        if not token or not hmac.compare_digest(token, session.get("csrf", "")):
+            abort(400)
         username = request.form.get("username", "")
         password = request.form.get("password", "")
         expected_username = os.getenv("ADMIN_USERNAME", "admin")
@@ -93,10 +96,10 @@ def logout():
 
 
 def student_ids(text):
-    # allow more than 1 id with spaces, commas, or new lines
-    ids = list(dict.fromkeys(re.split(r"[,\\s]+", text.strip()))) if text.strip() else []
-    if len(ids) > 100 or any(not re.fullmatch(r"[A-Za-z0-9_.-]{1,30}", x) for x in ids):
-        raise ValueError("Enter up to 100 valid student IDs.")
+    # allow more than 1 id with spaces or commas
+    ids = list(dict.fromkeys(re.split(r"[,\s]+", text.strip()))) if text.strip() else []
+    if len(ids) > 100 or any(not re.fullmatch(r"[A-Za-z0-9_.-]{4}", x) for x in ids):
+        raise ValueError("Enter up to 100 valid (4 characters long) student IDs.")
     return ids
 
 
@@ -123,32 +126,39 @@ def index():
             raise ValueError("Choose a valid year.")
         if grade and grade not in [str(x) for x in range(3, 9)]:
             raise ValueError("Choose a grade from 3 to 8.")
-        if subject and subject not in SUBJECTS: # subjects defined in beginning (E, M, S)
+        if subject and subject not in SUBJECTS:
             raise ValueError("Choose a valid subject.")
+
         ids = student_ids(ids_text)
 
         if mode == "students":
             if not ids and not (year or grade or subject):
                 raise ValueError("Enter student IDs or choose a filter.")
+
             filters = []
             values = []
+
             for field, value in (("year", year), ("grade", grade), ("subject", subject)):
                 if value:
                     filters.append("t." + field + " = %s")
                     values.append(value)
+
             if ids:
                 filters.append("t.local_student_id IN (" + ",".join(["%s"] * len(ids)) + ")")
                 values.extend(ids)
+
             sql = """SELECT t.local_student_id, t.year, t.grade, t.subject,
                 t.scale_score, t.total_raw_score, t.performance_level_name
                 FROM test_results t WHERE """ + " AND ".join(filters) + """
                 ORDER BY t.year DESC, t.grade, t.subject, t.local_student_id
                 LIMIT 500"""
+
             assessments = query(sql, values)
 
         if mode in ("skills", "rank"):
             if not (year and grade and subject):
                 raise ValueError("Choose a year, grade, and subject to find skills.")
+
             # restrict to anchors with scores for selected
             anchors = query("""SELECT DISTINCT v.anchor_code,
                 (SELECT MIN(a.description) FROM anchors a
@@ -164,18 +174,38 @@ def index():
             allowed = {str(row["anchor_code"]) for row in anchors}
             if anchor not in allowed:
                 raise ValueError("Choose an available skill before ranking students.")
-            # score only compare w same anchors
+
             extra = ""
             values = [year, grade, subject, anchor]
+
             if ids:
                 extra = " AND v.student_id IN (" + ",".join(["%s"] * len(ids)) + ")"
                 values.extend(ids)
-            students = query("""SELECT v.student_id, MIN(v.score) AS score
+
+            # student scores and the max score for this anchor
+            students = query("""
+                SELECT
+                    v.student_id,
+                    MIN(v.score) AS score,
+                    MAX(am.max_score) AS max_score
                 FROM student_anchor_scores v
-                WHERE v.year = %s AND v.grade = %s AND v.subject = %s
-                  AND v.anchor_code = %s AND v.score IS NOT NULL""" + extra + """
+                LEFT JOIN anchors a
+                    ON a.anchor_code = v.anchor_code
+                    AND a.grade = v.grade
+                    AND a.subject = v.subject
+                LEFT JOIN anchor_max_scores am
+                    ON am.anchor_id = a.id
+                    AND am.year = v.year
+                WHERE v.year = %s
+                    AND v.grade = %s
+                    AND v.subject = %s
+                    AND v.anchor_code = %s
+                    AND v.score IS NOT NULL
+                """ + extra + """
                 GROUP BY v.student_id
-                ORDER BY score ASC, v.student_id ASC LIMIT 1000""", values)
+                ORDER BY score ASC, v.student_id ASC
+                LIMIT 1000
+            """, values)
 
     except ValueError as exc:
         error = str(exc)
@@ -190,6 +220,41 @@ def index():
         app.logger.exception("Could not load years")
         years = []
         error = error or "Could not connect to the database."
+
+    # export as csv
+    if request.args.get("export") == "csv":
+        if error or mode not in ("students", "rank"):
+            abort(400)
+
+        rows = assessments if mode == "students" else students
+
+        output = io.StringIO()
+        writer = csv.writer(output)
+
+        if mode == "students":
+            columns = [
+                "local_student_id", "year", "grade", "subject",
+                "scale_score", "total_raw_score", "performance_level_name"
+            ]
+        else:
+            columns = ["student_id", "score", "max_score"]
+
+        writer.writerow(columns)
+
+        for row in rows:
+            writer.writerow([
+                row.get(column) if row.get(column) is not None else ""
+                for column in columns
+            ])
+
+        return Response(
+            output.getvalue(),
+            mimetype="text/csv",
+            headers={
+                "Content-Disposition": "attachment; filename=pssa_results.csv",
+                "Cache-Control": "no-store"
+            }
+        )
 
     return render_template(
         "index.html", mode=mode, year=year, grade=grade, subject=subject,
